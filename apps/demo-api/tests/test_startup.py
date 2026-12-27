@@ -14,7 +14,11 @@ from quri_chat_core.domain.value_objects.thread_id import ThreadId
 from quri_chat_core.infrastructure.trace_record import TraceRecord
 
 from src.config import AgentSettings
-from src.infrastructure.embeddings import GEMINI_EMBEDDING_MODEL, OPENAI_EMBEDDING_MODEL
+from src.infrastructure.embeddings import (
+    BEDROCK_EMBEDDING_MODEL,
+    GEMINI_EMBEDDING_MODEL,
+    OPENAI_EMBEDDING_MODEL,
+)
 from src.infrastructure.index_builder import build_index
 from src.infrastructure.index_db import (
     EmbeddingModel,
@@ -107,6 +111,34 @@ class TestValidateSettings:
         with pytest.raises(RuntimeError) as exc_info:
             validate_settings(settings)
         assert "ANSWER_AGENT_MODEL_NAME=<model-name>  # 例: gemini-" in str(exc_info.value)
+
+    def test_BedrockではAPIキー不要でリージョンとモデル名を設定できる(self) -> None:
+        settings = AgentSettings(
+            llm_provider="bedrock",
+            aws_region="ap-northeast-1",
+            answer_agent_model_name="amazon.nova-lite-v1:0",
+        )
+
+        validate_settings(settings)
+
+    def test_BedrockでAWS_REGION未設定なら設定方法を示す(self) -> None:
+        settings = AgentSettings(
+            llm_provider="bedrock",
+            answer_agent_model_name="amazon.nova-lite-v1:0",
+        )
+
+        with pytest.raises(RuntimeError, match="AWS_REGION"):
+            validate_settings(settings)
+
+    def test_BedrockでANSWER_AGENT_MODEL_NAME未設定ならNovaモデルを例に示す(self) -> None:
+        settings = AgentSettings(llm_provider="bedrock", aws_region="ap-northeast-1")
+
+        with pytest.raises(RuntimeError) as exc_info:
+            validate_settings(settings)
+
+        assert "ANSWER_AGENT_MODEL_NAME=<model-name>  # 例: amazon.nova-lite-v1:0" in str(
+            exc_info.value
+        )
 
     def test_対応していないLLM_PROVIDERは設定の読み込みで拒否される(self) -> None:
         with pytest.raises(ValidationError, match="llm_provider"):
@@ -230,6 +262,29 @@ class TestCreateAppEmbeddingModelCheck:
         settings = AgentSettings(
             openai_api_key="sk-fake-key",
             answer_agent_model_name="gpt-5.4",
+            chat_db_path=str(tmp_path / "chat.sqlite"),
+        )
+
+        app = create_app(settings, index_conn=conn)
+
+        assert app is not None
+
+    async def test_Titan埋め込みの索引ならBedrockのAPIキーなしで起動できる(
+        self,
+        materials_dir: Path,
+        tmp_path: Path,
+        connections: list[sqlite3.Connection],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-access-key")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret-key")
+        monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+        conn = await _connect_index_built_with(BEDROCK_EMBEDDING_MODEL, materials_dir, tmp_path)
+        connections.append(conn)
+        settings = AgentSettings(
+            llm_provider="bedrock",
+            aws_region="us-east-1",
+            answer_agent_model_name="amazon.nova-lite-v1:0",
             chat_db_path=str(tmp_path / "chat.sqlite"),
         )
 

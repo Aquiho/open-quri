@@ -5,12 +5,20 @@ google-genai の SDK はそのまま使い、HTTP だけを差し替えて、Gem
 """
 
 import json
+from io import BytesIO
+from unittest.mock import Mock
 
 import httpx
+import pytest
 from google import genai
 from google.genai import types
 
-from src.infrastructure.embeddings import GEMINI_EMBEDDING_MODEL, GeminiEmbedder
+from src.infrastructure.embeddings import (
+    BEDROCK_EMBEDDING_MODEL,
+    GEMINI_EMBEDDING_MODEL,
+    BedrockEmbedder,
+    GeminiEmbedder,
+)
 
 _BATCH_EMBED_PATH = f"/v1beta/models/{GEMINI_EMBEDDING_MODEL.name}:batchEmbedContents"
 
@@ -73,3 +81,63 @@ class TestGeminiEmbedder:
 
         assert embedder.model == GEMINI_EMBEDDING_MODEL
         assert GEMINI_EMBEDDING_MODEL.name == "gemini-embedding-001"
+
+
+class TestBedrockEmbedder:
+    async def test_質問をTitan埋め込みモデルと指定次元数で埋め込む(self) -> None:
+        client = Mock()
+        client.invoke_model.return_value = {
+            "body": BytesIO(
+                json.dumps({"embedding": [0.1] * BEDROCK_EMBEDDING_MODEL.dimensions}).encode()
+            )
+        }
+        embedder = BedrockEmbedder(client=client)
+
+        vector = await embedder.embed("パーセプトロンとは")
+
+        assert vector == [0.1] * BEDROCK_EMBEDDING_MODEL.dimensions
+        (call,) = client.invoke_model.call_args_list
+        assert call.kwargs["modelId"] == BEDROCK_EMBEDDING_MODEL.name
+        assert call.kwargs["contentType"] == "application/json"
+        assert call.kwargs["accept"] == "application/json"
+        request = json.loads(call.kwargs["body"])
+        assert request == {
+            "inputText": "パーセプトロンとは",
+            "dimensions": BEDROCK_EMBEDDING_MODEL.dimensions,
+            "normalize": True,
+        }
+
+    async def test_教材の複数チャンクは入力順で埋め込む(self) -> None:
+        client = Mock()
+        client.invoke_model.side_effect = [
+            {
+                "body": BytesIO(
+                    json.dumps(
+                        {"embedding": [float(i)] * BEDROCK_EMBEDDING_MODEL.dimensions}
+                    ).encode()
+                )
+            }
+            for i in range(3)
+        ]
+        embedder = BedrockEmbedder(client=client)
+
+        vectors = await embedder.embed_batch(["一つ目", "二つ目", "三つ目"])
+
+        assert vectors == [
+            [float(i)] * BEDROCK_EMBEDDING_MODEL.dimensions for i in range(3)
+        ]
+        sent = [
+            json.loads(call.kwargs["body"])["inputText"]
+            for call in client.invoke_model.call_args_list
+        ]
+        assert sent == ["一つ目", "二つ目", "三つ目"]
+
+    async def test_次元数が合わない埋め込み応答はエラーにする(self) -> None:
+        client = Mock()
+        client.invoke_model.return_value = {
+            "body": BytesIO(json.dumps({"embedding": [0.1]}).encode())
+        }
+        embedder = BedrockEmbedder(client=client)
+
+        with pytest.raises(ValueError, match="1024次元ベクトル"):
+            await embedder.embed("質問")

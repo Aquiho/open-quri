@@ -122,6 +122,55 @@ class _CitationMarkerFilter:
         return "".join(output)
 
 
+class _ThinkingTagFilter:
+    """通常テキストに混入した <thinking>...</thinking> ブロックを除去する。"""
+
+    _OPEN_TAG = "<thinking>"
+    _CLOSE_TAG = "</thinking>"
+
+    def __init__(self) -> None:
+        self._buffer = ""
+        self._inside_thinking = False
+
+    def feed(self, chunk: str) -> str:
+        self._buffer += chunk
+        output: list[str] = []
+        while self._buffer:
+            marker = self._CLOSE_TAG if self._inside_thinking else self._OPEN_TAG
+            marker_index = self._buffer.find(marker)
+            if marker_index >= 0:
+                if self._inside_thinking:
+                    self._inside_thinking = False
+                else:
+                    output.append(self._buffer[:marker_index])
+                    self._inside_thinking = True
+                self._buffer = self._buffer[marker_index + len(marker) :]
+                continue
+
+            pending_length = max(
+                (
+                    length
+                    for length in range(1, min(len(self._buffer), len(marker) - 1) + 1)
+                    if self._buffer.endswith(marker[:length])
+                ),
+                default=0,
+            )
+            safe_end = len(self._buffer) - pending_length
+            if not self._inside_thinking and safe_end:
+                output.append(self._buffer[:safe_end])
+            self._buffer = self._buffer[safe_end:]
+            break
+        return "".join(output)
+
+    def finish(self) -> str:
+        if self._inside_thinking:
+            self._buffer = ""
+            return ""
+        pending = self._buffer
+        self._buffer = ""
+        return pending
+
+
 async def record_answer_basis(
     ctx: RunContext[AgentRunState],
     answer_type: AnswerType,
@@ -169,6 +218,8 @@ def _media_type_from_source_uri(source_uri: str) -> str:
 
 _ANSWER_RULES = (
     "You are an educational assistant. Answer students' questions carefully.\n"
+    "Do not include internal reasoning or <thinking> tags in the response. Provide only the "
+    "user-facing answer, with brief teaching steps when appropriate.\n"
     "If a learning context (course/lecture) is specified, answer within that scope "
     "and mention the course or lecture name in your response.\n"
     "When the keyword_search or vector_search tool is available, always use it before answering "
@@ -374,6 +425,7 @@ class PydanticAIChatEngine:
         pending_reasoning_id: str | None = None
         collected_reasoning: dict[str, list[str]] = {}
         emitted_text_length = 0
+        thinking_tag_filter = _ThinkingTagFilter()
         citation_marker_filter = _CitationMarkerFilter()
         # 図を書かせるときは、回答の図を出す前に見直す（quri#2041 の ADR）
         review_usage = RunUsage()
@@ -412,13 +464,17 @@ class PydanticAIChatEngine:
                             collected_reasoning[pending_reasoning_id].append(delta.content_delta)
                     case PartStartEvent(part=TextPart() as part) if part.content:
                         emitted_text_length += len(part.content)
-                        filtered = citation_marker_filter.feed(part.content)
+                        filtered = citation_marker_filter.feed(
+                            thinking_tag_filter.feed(part.content)
+                        )
                         if filtered:
                             await event_queue.put(TextDelta(content=filtered))
                     case PartDeltaEvent(delta=TextPartDelta() as delta):
                         if delta.content_delta:
                             emitted_text_length += len(delta.content_delta)
-                            filtered = citation_marker_filter.feed(delta.content_delta)
+                            filtered = citation_marker_filter.feed(
+                                thinking_tag_filter.feed(delta.content_delta)
+                            )
                             if filtered:
                                 await event_queue.put(TextDelta(content=filtered))
                     case PartStartEvent(part=ToolCallPart() as part) if (
@@ -549,12 +605,20 @@ class PydanticAIChatEngine:
 
         # TextPartDelta が emit されなかった場合（TestModel等）のフォールバック
         if emitted_text_length < len(final_text):
-            filtered_tail = citation_marker_filter.feed(final_text[emitted_text_length:])
+            filtered_tail = citation_marker_filter.feed(
+                thinking_tag_filter.feed(final_text[emitted_text_length:])
+            )
             if filtered_tail and figure_blocks is not None:
                 async for event in figure_blocks.feed(filtered_tail):
                     yield event
             elif filtered_tail:
                 yield TextDelta(content=filtered_tail)
+        pending_text = citation_marker_filter.feed(thinking_tag_filter.finish())
+        if pending_text and figure_blocks is not None:
+            async for event in figure_blocks.feed(pending_text):
+                yield event
+        elif pending_text:
+            yield TextDelta(content=pending_text)
         if figure_blocks is not None:
             async for event in figure_blocks.finish():
                 yield event

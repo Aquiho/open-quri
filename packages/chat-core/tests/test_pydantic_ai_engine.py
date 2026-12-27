@@ -1162,6 +1162,29 @@ class TestStreamResponseWithToolFactories:
         full_text = "".join(d.content for d in deltas)
         assert full_text == "".join(chunks)
 
+    async def test_thinking_tags_are_removed_from_streamed_answer(self) -> None:
+        chunks = [
+            "<think",
+            "ing>internal notes</think",
+            "ing>回答です。",
+            "<thinking>internal afterthought</thinking>",
+        ]
+
+        async def streaming_text(
+            _messages: list[ModelMessage], _info: AgentInfo
+        ) -> AsyncIterator[str]:
+            for chunk in chunks:
+                yield chunk
+
+        engine = PydanticAIChatEngine(
+            model=FunctionModel(stream_function=streaming_text), usage_limits=DEFAULT_USAGE_LIMITS
+        )
+
+        events = [event async for event in engine.stream_response("質問", (), resolved_scope=None)]
+        full_text = "".join(e.content for e in events if isinstance(e, TextDelta))
+
+        assert full_text == "回答です。"
+
     async def test_citation_marker_is_stripped_from_streamed_text(self) -> None:
         """gpt-5.6-luna 等が返す citation マーカーが TextPartDelta 経路で除去される(#1469)。
 
