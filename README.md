@@ -221,3 +221,24 @@ ESLint と ruff にない自作のルール（Python の複数行コメントの
 ## ライセンス
 
 [Apache License 2.0](LICENSE) で公開しています。著作権表示は [NOTICE](NOTICE) を参照してください。
+
+## 最終課題での取り組み
+
+### AWS Bedrock対応
+
+demo-api のチャット応答と教材検索用埋め込みで AWS Bedrock を利用できるようにした。
+
+- チャットモデル: Amazon Nova Lite（`ANSWER_AGENT_MODEL_NAME=amazon.nova-lite-v1:0`）
+- 埋め込みモデル: Amazon Titan Text Embeddings V2（1024 次元）
+- `LLM_PROVIDER=bedrock` と `AWS_REGION` を設定する
+- AWS認証情報は AWS SDK の認証情報チェーン（AWS CLI プロファイルや IAM ロール）で解決し、アクセスキーを `.env` に書かない
+- 既存SQLite索引にチャンク本文があれば、教材ファイルが手元になくてもTitanで埋め込みを作り直せる。入力索引を残すため、出力先は別ファイルにする
+
+```powershell
+cd apps/demo-api
+uv run python scripts/reembed_index.py `
+  --input data/index.sqlite `
+  --output data/index-bedrock.sqlite
+```
+
+変換後は `.env` の `INDEX_DB_PATH` を `data/index-bedrock.sqlite` に設定する。出力先が既にある場合、このスクリプトは上書きしない。

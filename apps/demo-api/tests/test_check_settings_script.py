@@ -15,7 +15,13 @@ from scripts.check_settings import main
 def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """開発者の .env や環境変数の設定を読まないようにする"""
     monkeypatch.chdir(tmp_path)
-    for name in ("LLM_PROVIDER", "OPENAI_API_KEY", "GEMINI_API_KEY", "ANSWER_AGENT_MODEL_NAME"):
+    for name in (
+        "LLM_PROVIDER",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "ANSWER_AGENT_MODEL_NAME",
+        "AWS_REGION",
+    ):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -53,6 +59,21 @@ class TestCheckSettingsScript:
 
         assert exit_code == 0
         assert capsys.readouterr().out.strip() == "openai"
+
+    def test_BedrockはAPIキーなしでリージョンとモデル名があれば成功する(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        _write_env(
+            tmp_path,
+            "LLM_PROVIDER=bedrock\n"
+            "AWS_REGION=ap-northeast-1\n"
+            "ANSWER_AGENT_MODEL_NAME=amazon.nova-lite-v1:0\n",
+        )
+
+        exit_code = main()
+
+        assert exit_code == 0
+        assert capsys.readouterr().out.strip() == "bedrock"
 
     def test_引用符で囲んだ値は引用符を除いて読む(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -92,4 +113,4 @@ class TestCheckSettingsScript:
         out = capsys.readouterr().out
         assert exit_code == 1
         assert "LLM_PROVIDER" in out
-        assert "'openai' or 'gemini'" in out
+        assert "'openai', 'gemini' or 'bedrock'" in out
